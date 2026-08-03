@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     retry_factor: int = 4
     default_max_attempts: int = 3
 
+    # Submission backpressure, per authenticated user. Both windows apply; the
+    # tighter one bites first.
+    rate_limit_enabled: bool = True
+    rate_limit_per_minute: int = 100
+    rate_limit_per_hour: int = 1000
+
     # Payload / result limits. These apply to every job type, including ones that
     # declare no schema, because they bound storage and parser cost rather than
     # shape.

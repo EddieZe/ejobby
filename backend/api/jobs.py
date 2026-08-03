@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.deps import get_queue
+from backend.api.deps import enforce_submission_rate_limit, get_queue
 from backend.auth import get_current_user
 from backend.config import settings
 from backend.db import get_session
@@ -90,7 +90,13 @@ def _bulk_fields(body: BulkRequest, affected: int) -> dict:
     }
 
 
-@router.post("", response_model=JobOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=JobOut,
+    status_code=status.HTTP_201_CREATED,
+    # Only submission is rate limited — see enforce_submission_rate_limit.
+    dependencies=[Depends(enforce_submission_rate_limit)],
+)
 async def submit_job(
     body: JobCreate,
     response: Response,
