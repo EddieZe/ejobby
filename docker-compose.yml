@@ -1,0 +1,96 @@
+services:
+  postgres:
+    restart: unless-stopped
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ejobby
+      POSTGRES_PASSWORD: ejobby
+      POSTGRES_DB: ejobby
+    ports:
+      # Host port only matters for connecting from outside Docker; 5433 by default
+      # so it does not collide with a locally installed Postgres.
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ejobby"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    restart: unless-stopped
+    image: redis:7-alpine
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    restart: unless-stopped
+    build: .
+    command: sh -c "alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port 8000"
+    # uvicorn drains in-flight requests on SIGTERM; requests are short.
+    stop_grace_period: 30s
+    environment: &backend_env
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      DATABASE_URL: postgresql+asyncpg://ejobby:ejobby@postgres:5432/ejobby
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-3600}
+      DEMO_USER: ${DEMO_USER:-demo}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-demo}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      JOB_TIMEOUT: ${JOB_TIMEOUT:-300}
+      LEASE_TIMEOUT: ${LEASE_TIMEOUT:-600}
+      RETRY_BASE_DELAY: ${RETRY_BASE_DELAY:-30}
+      RETRY_FACTOR: ${RETRY_FACTOR:-4}
+      DEFAULT_MAX_ATTEMPTS: ${DEFAULT_MAX_ATTEMPTS:-3}
+      WEBHOOK_FAILURE_RATE: ${WEBHOOK_FAILURE_RATE:-0.2}
+      PROGRESS_UPDATE_INTERVAL: ${PROGRESS_UPDATE_INTERVAL:-1.0}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    restart: unless-stopped
+    build: .
+    command: python -m backend.worker
+    # The worker finishes its in-flight job on SIGTERM before exiting, and a job
+    # may run up to JOB_TIMEOUT (300s). Docker's default grace is 10s, which
+    # SIGKILLs anything longer — so graceful shutdown existed in code but never
+    # actually happened. Must stay >= JOB_TIMEOUT.
+    stop_grace_period: ${WORKER_STOP_GRACE:-310s}
+    environment: *backend_env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        # Only orders startup; the worker also waits for the jobs table itself,
+        # so it is safe if migrations are still running.
+        condition: service_started
+
+  frontend:
+    restart: unless-stopped
+    build: ./frontend
+    command: npm run dev
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      NEXT_PUBLIC_POLL_INTERVAL_MS: ${NEXT_PUBLIC_POLL_INTERVAL_MS:-5000}
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:

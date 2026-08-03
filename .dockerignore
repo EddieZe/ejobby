@@ -1,0 +1,10 @@
+.git
+.idea
+__pycache__
+*.pyc
+.pytest_cache
+.venv
+venv
+frontend/node_modules
+frontend/.next
+*.md
