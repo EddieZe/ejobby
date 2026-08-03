@@ -1,8 +1,4 @@
-# ejobby
-
-> A distributed background job processing system. Clients submit jobs over an HTTP
-> API; jobs are queued in Redis, executed by worker processes, and their state and
-> results are persisted in Postgres.
+# eJobby
 
 ## 1. How to run the project
 
