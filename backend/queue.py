@@ -13,6 +13,7 @@ lose the job entirely if the worker died between them.
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -23,6 +24,12 @@ from backend.config import settings
 READY_KEY = "jobs:ready"
 SCHEDULED_KEY = "jobs:scheduled"
 PROCESSING_KEY = "jobs:processing"
+
+# Worker registry. `workers:alive` is scored by last heartbeat so liveness is a
+# range query and a dead worker ages out without anything having to clean up
+# after it — the same reasoning as the job leases.
+WORKERS_KEY = "workers:alive"
+WORKERS_INFO_KEY = "workers:info"
 
 # Priority dominates the score; enqueue time (~1.7e12 ms) breaks ties so equal
 # priorities run FIFO. With priority bounded to +/-100 the largest magnitude is
@@ -141,6 +148,53 @@ class JobQueue:
             keys=[source_key, READY_KEY], args=[member, ready_score(priority)]
         )
         return bool(moved)
+
+    # -- worker registry -------------------------------------------------
+
+    async def heartbeat_worker(self, worker_id: str, info: dict[str, Any]) -> None:
+        """Announce that this worker is alive, with what it is currently doing."""
+        pipe = self.redis.pipeline()
+        pipe.zadd(WORKERS_KEY, {worker_id: now_ms()})
+        pipe.hset(WORKERS_INFO_KEY, worker_id, json.dumps(info, default=str))
+        await pipe.execute()
+
+    async def deregister_worker(self, worker_id: str) -> None:
+        """Drop out of the registry immediately on a clean shutdown.
+
+        Without this a gracefully stopped worker would keep showing as alive
+        until its heartbeat went stale, which is exactly the window in which an
+        operator is trying to work out whether the fleet is up.
+        """
+        pipe = self.redis.pipeline()
+        pipe.zrem(WORKERS_KEY, worker_id)
+        pipe.hdel(WORKERS_INFO_KEY, worker_id)
+        await pipe.execute()
+
+    async def alive_workers(self, stale_after_s: float) -> list[dict[str, Any]]:
+        """Workers heard from within the staleness window, stale ones pruned."""
+        cutoff = now_ms() - int(stale_after_s * 1000)
+
+        stale = await self.redis.zrangebyscore(WORKERS_KEY, "-inf", cutoff)
+        if stale:
+            pipe = self.redis.pipeline()
+            pipe.zrem(WORKERS_KEY, *stale)
+            pipe.hdel(WORKERS_INFO_KEY, *stale)
+            await pipe.execute()
+
+        members = await self.redis.zrange(WORKERS_KEY, 0, -1, withscores=True)
+        if not members:
+            return []
+
+        ids = [member for member, _ in members]
+        blobs = await self.redis.hmget(WORKERS_INFO_KEY, ids)
+
+        workers: list[dict[str, Any]] = []
+        for (worker_id, last_seen), blob in zip(members, blobs):
+            info: dict[str, Any] = json.loads(blob) if blob else {}
+            info["id"] = worker_id
+            info["last_seen_age_s"] = round((now_ms() - last_seen) / 1000, 1)
+            workers.append(info)
+        return workers
 
     # -- misc ------------------------------------------------------------
 

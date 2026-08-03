@@ -138,8 +138,32 @@ class QueueStats(BaseModel):
     failed: int
 
 
+class WorkerInstance(BaseModel):
+    id: str
+    pid: int | None = None
+    hostname: str | None = None
+    concurrency: int | None = None
+    active: int | None = None
+    started_at: datetime | None = None
+    last_seen_age_s: float
+
+
+class WorkersStatus(BaseModel):
+    count: int = Field(description="Workers that have reported in recently.")
+    capacity: int = Field(description="Total runner slots across those workers.")
+    active: int = Field(description="Slots currently executing a job.")
+    stalled: bool = Field(
+        description=(
+            "Work is queued but no worker is alive to take it — the one case "
+            "queue depth alone cannot distinguish from a healthy backlog."
+        )
+    )
+    instances: list[WorkerInstance]
+
+
 class HealthResponse(BaseModel):
     status: str
     db: str
     redis: str
     queue: QueueStats
+    workers: WorkersStatus

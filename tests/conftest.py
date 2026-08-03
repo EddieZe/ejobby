@@ -11,10 +11,14 @@ import uuid
 import pytest
 import pytest_asyncio
 import redis.asyncio as redis_lib
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from backend.api.deps import get_queue
 from backend.config import settings
+from backend.db import get_session
+from backend.main import app
 from backend.handlers.base import _REGISTRY
 from backend.models import Base, Job, JobStatus
 from backend.queue import JobQueue
@@ -89,6 +93,37 @@ async def queue():
     yield q
     await client.flushdb()
     await q.close()
+
+
+@pytest_asyncio.fixture
+async def client(sessions, queue):
+    """The real ASGI app, pointed at the test database and test Redis.
+
+    ASGITransport does not run the lifespan, so `app.state.queue` is never set —
+    which is fine precisely because `get_queue` is overridden here.
+    """
+    async def _override_session():
+        async with sessions() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = _override_session
+    app.dependency_overrides[get_queue] = lambda: queue
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as http:
+        yield http
+    app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def auth(client):
+    """Headers carrying a real token from the real endpoint."""
+    response = await client.post(
+        "/auth/token",
+        json={"username": settings.demo_user, "password": settings.demo_password},
+    )
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
 @pytest.fixture

@@ -9,10 +9,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import signal
+import socket
 import time
 import traceback
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from backend.config import settings
@@ -27,6 +30,68 @@ from backend.services import jobs as job_service
 
 configure_logging(settings.log_level, settings.log_format)
 logger = logging.getLogger("ejobby.worker")
+
+
+def worker_identity() -> str:
+    """Stable, human-readable id. In a container the hostname is the container id."""
+    return f"{socket.gethostname()}:{os.getpid()}"
+
+
+# Runners executing a job right now. A plain int is safe: one process, one event
+# loop, and every mutation happens between awaits.
+_active_jobs = 0
+
+
+@contextlib.contextmanager
+def _tracked_active():
+    global _active_jobs
+    _active_jobs += 1
+    try:
+        yield
+    finally:
+        _active_jobs -= 1
+
+
+def active_jobs() -> int:
+    return _active_jobs
+
+
+async def run_worker_heartbeat(
+    queue: JobQueue, worker_id: str, stop: asyncio.Event
+) -> None:
+    """Publish liveness so `/health` can distinguish 'busy' from 'nobody home'.
+
+    A deep queue with zero workers and a deep queue with saturated workers look
+    identical from queue depth alone, and they need opposite responses.
+    """
+    started_at = datetime.now(timezone.utc)
+
+    async def beat() -> None:
+        await queue.heartbeat_worker(
+            worker_id,
+            {
+                "pid": os.getpid(),
+                "hostname": socket.gethostname(),
+                "concurrency": settings.worker_concurrency,
+                "active": active_jobs(),
+                "started_at": started_at.isoformat(),
+            },
+        )
+
+    await beat()  # register immediately, don't wait a full interval
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(
+                stop.wait(), timeout=settings.worker_heartbeat_interval
+            )
+        except asyncio.TimeoutError:
+            pass
+        if stop.is_set():
+            break
+        try:
+            await beat()
+        except Exception:
+            logger.warning("worker heartbeat failed", exc_info=True)
 
 
 async def _heartbeat(queue: JobQueue, job_id: str, priority: int) -> None:
@@ -51,7 +116,7 @@ async def execute(
     a running container.
     """
     # Bound per asyncio task, so concurrent runners never see each other's job.
-    with log_context(job_id=job_id, runner=runner, priority=priority):
+    with log_context(job_id=job_id, runner=runner, priority=priority), _tracked_active():
         await _execute(queue, job_id, priority, runner, session_factory or SessionLocal)
 
 
@@ -285,11 +350,13 @@ async def main() -> None:
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, request_stop, sig.name)
 
+    worker_id = worker_identity()
     tasks = [
         asyncio.create_task(runner_loop(queue, stop, f"runner-{i + 1}"))
         for i in range(settings.worker_concurrency)
     ]
     tasks.append(asyncio.create_task(run_scheduler(queue, stop)))
+    tasks.append(asyncio.create_task(run_worker_heartbeat(queue, worker_id, stop)))
 
     if settings.db_pool_size + settings.db_max_overflow < settings.worker_concurrency * 2:
         logger.warning(
@@ -308,10 +375,17 @@ async def main() -> None:
     except Exception:
         logger.exception("startup reconcile failed")
 
-    logger.info("worker up with %d runners", settings.worker_concurrency)
+    logger.info(
+        "worker up",
+        extra={"worker_id": worker_id, "runners": settings.worker_concurrency},
+    )
     try:
         await asyncio.gather(*tasks)
     finally:
+        # Leave the registry before closing the connection, so a clean shutdown
+        # shows as "gone" rather than "stale" for the next 15s.
+        with contextlib.suppress(Exception):
+            await queue.deregister_worker(worker_id)
         await queue.close()
         await engine.dispose()
 

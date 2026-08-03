@@ -26,6 +26,10 @@ class Settings(BaseSettings):
 
     # Worker
     worker_concurrency: int = 4
+    # Liveness publishing for /health. Stale window is deliberately several
+    # heartbeats wide so one slow tick does not report a healthy worker as gone.
+    worker_heartbeat_interval: float = 5.0
+    worker_stale_after: float = 15.0
     job_timeout: int = 300
     lease_timeout: int = 600
 

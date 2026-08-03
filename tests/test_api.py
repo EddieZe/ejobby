@@ -13,43 +13,10 @@ from __future__ import annotations
 import uuid
 
 import pytest
-import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
 
-from backend.api.deps import get_queue
 from backend.config import settings
-from backend.db import get_session
-from backend.main import app
 from backend.models import Job, JobStatus
 from backend.services import jobs as job_service
-
-
-@pytest_asyncio.fixture
-async def client(sessions, queue):
-    async def _override_session():
-        async with sessions() as session:
-            yield session
-
-    app.dependency_overrides[get_session] = _override_session
-    app.dependency_overrides[get_queue] = lambda: queue
-    # ASGITransport does not run the lifespan, so app.state.queue is never set —
-    # which is fine precisely because get_queue is overridden.
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as http:
-        yield http
-    app.dependency_overrides.clear()
-
-
-@pytest_asyncio.fixture
-async def auth(client):
-    """Headers carrying a real token from the real endpoint."""
-    response = await client.post(
-        "/auth/token",
-        json={"username": settings.demo_user, "password": settings.demo_password},
-    )
-    assert response.status_code == 200, response.text
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
 EMAIL = {"type": "email", "payload": {"to": "a@b.com"}}
