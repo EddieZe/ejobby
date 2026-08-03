@@ -27,6 +27,7 @@ from backend.queue import JobQueue
 from backend.reconciler import reconcile
 from backend.scheduler import run_scheduler
 from backend.services import jobs as job_service
+from backend.validation import serialised_size
 
 configure_logging(settings.log_level, settings.log_format)
 logger = logging.getLogger("ejobby.worker")
@@ -195,6 +196,16 @@ async def _execute(
             result = await asyncio.wait_for(
                 handler(job.payload, ctx), timeout=settings.job_timeout
             )
+            # A validated payload does not bound the result: a batch echoes every
+            # item back. Refuse to store an oversized row rather than let one job
+            # bloat the table — and treat it as non-retryable, since the handler
+            # will produce the same oversized result next time.
+            result_size = serialised_size(result)
+            if result_size > settings.max_result_bytes:
+                raise NonRetryableError(
+                    f"result is {result_size} bytes, limit is "
+                    f"{settings.max_result_bytes}"
+                )
             owned = await job_service.mark_completed(
                 session, job_uuid, result, run_token=token
             )

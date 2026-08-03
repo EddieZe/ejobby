@@ -4,13 +4,16 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.deps import get_queue
 from backend.auth import get_current_user
+from backend.config import settings
 from backend.db import get_session
-from backend.handlers import known_types
+from backend.handlers import get_payload_model, known_types
 from backend.logging_config import log_context
+from backend.validation import PayloadTooDeep, PayloadTooLarge, check_payload
 from backend.models import JobStatus
 from backend.queue import JobQueue
 from backend.schemas import (
@@ -32,6 +35,44 @@ router = APIRouter(prefix="/jobs", tags=["jobs"], dependencies=[Depends(get_curr
 # history — created here, run there — instead of only the half the worker saw.
 # The request middleware logs that a call happened; these log what it changed.
 logger = logging.getLogger("ejobby.api.jobs")
+
+
+def _validate_payload(job_type: str, payload: dict) -> None:
+    """Reject a bad payload at submit rather than at execution.
+
+    Validating here means the caller gets a 4xx explaining the problem. Leaving it
+    to the handler means a job is created, claimed, run, and dead-lettered — and
+    the caller only learns via polling that it failed.
+    """
+    try:
+        check_payload(
+            payload,
+            max_bytes=settings.max_payload_bytes,
+            max_nesting=settings.max_payload_depth,
+        )
+    except PayloadTooLarge as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)
+        ) from exc
+    except PayloadTooDeep as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+    model = get_payload_model(job_type)
+    if model is None:
+        return  # type opted out of schema validation; limits above still applied
+    try:
+        model.model_validate(payload)
+    except ValidationError as exc:
+        # Surface field-level errors, not a generic "invalid payload".
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=[
+                {"field": ".".join(str(p) for p in err["loc"]), "error": err["msg"]}
+                for err in exc.errors()
+            ],
+        ) from exc
 
 
 def _bulk_fields(body: BulkRequest, affected: int) -> dict:
@@ -61,6 +102,8 @@ async def submit_job(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unknown job type '{body.type}'. Known types: {known_types()}",
         )
+
+    _validate_payload(body.type, body.payload)
 
     job, created = await job_service.create_job(
         session,

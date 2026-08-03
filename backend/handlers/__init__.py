@@ -12,11 +12,13 @@ from backend.handlers.base import (
     NonRetryableError,
     WebhookError,
     get_handler,
+    get_payload_model,
     known_types,
     register,
 )
 
 __all__ = [
+    "get_payload_model",
     "Handler",
     "JobContext",
     "JobError",

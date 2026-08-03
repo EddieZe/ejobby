@@ -38,6 +38,13 @@ class Settings(BaseSettings):
     retry_factor: int = 4
     default_max_attempts: int = 3
 
+    # Payload / result limits. These apply to every job type, including ones that
+    # declare no schema, because they bound storage and parser cost rather than
+    # shape.
+    max_payload_bytes: int = 64 * 1024
+    max_payload_depth: int = 10
+    max_result_bytes: int = 256 * 1024
+
     # Job type simulation
     webhook_failure_rate: float = 0.2
     progress_update_interval: float = 1.0

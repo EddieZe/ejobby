@@ -8,14 +8,27 @@ from __future__ import annotations
 
 import asyncio
 import random
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
 
 from backend.config import settings
 from backend.handlers.base import JobContext, NonRetryableError, WebhookError, register
 from backend.models import LogLevel
 
 
-@register("webhook")
+class WebhookPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # AnyHttpUrl pins the scheme to http/https. Without it a payload could name
+    # file:// or gopher:// and a real HTTP client would happily follow it — the
+    # cheapest half of SSRF defence.
+    url: AnyHttpUrl
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "POST"
+    body: dict[str, Any] = Field(default_factory=dict)
+
+
+@register("webhook", WebhookPayload)
 async def call_webhook(payload: dict[str, Any], ctx: JobContext) -> dict[str, Any]:
     url = payload.get("url")
     if not url:
