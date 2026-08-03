@@ -19,45 +19,10 @@ import pytest
 
 from backend import worker
 from backend.config import settings
-from backend.handlers.base import _REGISTRY, JobContext, NonRetryableError
+from backend.handlers.base import JobContext, NonRetryableError
 from backend.models import Job, JobLog, JobStatus, LogLevel
 from backend.services import jobs as job_service
 from sqlalchemy import select
-
-
-@pytest.fixture
-def handler():
-    """Register a throwaway job type, and take it back out afterwards."""
-    registered: list[str] = []
-
-    def _register(fn, name: str | None = None) -> str:
-        job_type = name or f"_test_{uuid.uuid4().hex[:8]}"
-        _REGISTRY[job_type] = fn
-        registered.append(job_type)
-        return job_type
-
-    yield _register
-
-    for job_type in registered:
-        _REGISTRY.pop(job_type, None)
-
-
-@pytest.fixture
-def make_job(sessions):
-    async def _make(job_type: str, payload=None, max_attempts=3, priority=0) -> Job:
-        async with sessions() as session:
-            job, _ = await job_service.create_job(
-                session,
-                job_type=job_type,
-                payload=payload or {},
-                priority=priority,
-                max_attempts=max_attempts,
-                scheduled_at=None,
-                idempotency_key=None,
-            )
-        return job
-
-    return _make
 
 
 async def _reload(sessions, job_id) -> Job:
