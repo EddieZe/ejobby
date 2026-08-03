@@ -53,17 +53,7 @@ def test_every_line_is_valid_json_with_the_base_fields(capture):
     assert entry["ts"].endswith("Z"), "timestamp should be explicit UTC"
 
 
-def test_context_fields_are_attached(capture):
-    logger, lines = capture
-    with log_context(job_id="abc", job_type="email"):
-        logger.info("job started")
-
-    (entry,) = lines()
-    assert entry["job_id"] == "abc"
-    assert entry["job_type"] == "email"
-
-
-def test_context_does_not_leak_after_the_block(capture):
+def test_context_is_attached_inside_the_block_and_gone_after(capture):
     logger, lines = capture
     with log_context(job_id="abc"):
         logger.info("inside")

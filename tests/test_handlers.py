@@ -35,10 +35,23 @@ async def test_email_returns_message_id():
     assert result["to"] == "a@b.com"
 
 
-async def test_email_rejects_missing_recipient():
-    # Non-retryable: no amount of waiting adds a 'to' field to the payload.
+@pytest.mark.parametrize(
+    "job_type,payload",
+    [
+        ("email", {}),
+        ("webhook", {}),
+        ("batch", {"items": "not-a-list"}),
+    ],
+)
+async def test_handlers_reject_a_payload_they_cannot_use(job_type, payload):
+    """Belt and braces behind the API's schema validation.
+
+    A handler must not assume the API is its only caller — the reconciler
+    re-queues jobs and the service layer is callable directly. Non-retryable
+    because no amount of waiting fixes a missing field.
+    """
     with pytest.raises(NonRetryableError):
-        await get_handler("email")({}, make_ctx([]))
+        await get_handler(job_type)(payload, make_ctx([]))
 
 
 async def test_webhook_fails_when_rate_is_one(monkeypatch):
@@ -64,17 +77,8 @@ async def test_batch_reports_progress_to_100():
     assert progress == sorted(progress)
 
 
-async def test_batch_rejects_non_list_items():
-    with pytest.raises(NonRetryableError):
-        await get_handler("batch")({"items": "nope"}, make_ctx([]))
-
-
-async def test_webhook_rejects_missing_url():
-    with pytest.raises(NonRetryableError):
-        await get_handler("webhook")({}, make_ctx([]))
-
-
-def test_validation_errors_are_not_retryable_but_remote_errors_are():
-    # This distinction is what the worker branches on to decide retry vs fail-now.
-    assert issubclass(NonRetryableError, JobError)
-    assert not issubclass(WebhookError, NonRetryableError)
+# Removed: an assertion that NonRetryableError subclasses JobError and WebhookError
+# does not. That tested Python's class hierarchy, not this system's behaviour. The
+# consequence of that distinction — a non-retryable failure stopping after one
+# attempt while a retryable one exhausts the schedule — is asserted in
+# test_worker.py and end to end in test_e2e.py.

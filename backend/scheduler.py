@@ -53,7 +53,12 @@ async def tick(queue: JobQueue, session_factory=None) -> tuple[int, int]:
     return promoted, reclaimed
 
 
-async def run_scheduler(queue: JobQueue, stop: asyncio.Event) -> None:
+async def run_scheduler(
+    queue: JobQueue, stop: asyncio.Event, session_factory=None
+) -> None:
+    """`session_factory` defaults to the app's engine; passing it lets the whole
+    scheduler run against a test database, which is what end-to-end tests need."""
+    sessions = session_factory or SessionLocal
     logger.info(
         "scheduler started (tick=%ss, reconcile=%ss)",
         settings.scheduler_tick_interval,
@@ -66,14 +71,14 @@ async def run_scheduler(queue: JobQueue, stop: asyncio.Event) -> None:
 
     while not stop.is_set():
         try:
-            await tick(queue)
+            await tick(queue, sessions)
         except Exception:
             logger.exception("scheduler tick failed")
 
         ticks += 1
         if ticks % ticks_per_reconcile == 0:
             try:
-                await reconcile(queue, SessionLocal, settings.reconcile_batch)
+                await reconcile(queue, sessions, settings.reconcile_batch)
             except Exception:
                 logger.exception("reconcile failed")
         try:
